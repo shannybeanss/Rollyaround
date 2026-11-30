@@ -8,7 +8,7 @@
 // account automatically, after snapshotting, so nothing is lost.
 
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import type { AppData, MultiAccountData, CreatorAccount } from "./types";
+import type { AppData, MultiAccountData, CreatorAccount, Idea, ScheduledTask } from "./types";
 import { seedAppData, seedCookingData, seedMultiAccount } from "./seed/defaults";
 
 const STORAGE_KEY = "rolly-around-studios/v1";   // kept: now holds MultiAccountData
@@ -83,6 +83,85 @@ function saveHistory(list: Snapshot[]) {
   try { localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, MAX_SNAPSHOTS))); } catch { /* ignore */ }
 }
 
+// Merge the GitHub seed into live travel data, without wiping live-only work.
+// Matching is by idea title — seed ids are random on every seedAppData() call,
+// so ids can never be used to match. Live-only ideas, tasks, analytics,
+// rates, profile, deals and the Rolly Belly account are left untouched.
+const STAGE_RANK: Record<string, number> = { Idea: 0, Script: 1, Edit: 2, Ready: 3, Scheduled: 4, Posted: 5 };
+
+function mergeSeedIntoLive(live: AppData, seed: AppData) {
+  let updated = 0;
+  let addedIdeas = 0;
+  let addedTasks = 0;
+  const byTitle = new Map(live.ideas.map((i) => [i.title.trim(), i]));
+  const seedIdToLiveId = new Map<string, string>();
+  const nextIdeas: Idea[] = [...live.ideas];
+
+  for (const seedIdea of seed.ideas) {
+    const liveIdea = byTitle.get(seedIdea.title.trim());
+    if (liveIdea) {
+      seedIdToLiveId.set(seedIdea.id, liveIdea.id);
+      // Only move the stage forward — never regress a Posted piece to Ready/Edit.
+      const nextStage = STAGE_RANK[seedIdea.stage] > STAGE_RANK[liveIdea.stage] ? seedIdea.stage : liveIdea.stage;
+      liveIdea.series = seedIdea.series;
+      if (seedIdea.destination !== undefined) liveIdea.destination = seedIdea.destination;
+      if (seedIdea.rollyRating !== undefined) liveIdea.rollyRating = seedIdea.rollyRating;
+      if (seedIdea.payoff !== undefined) liveIdea.payoff = seedIdea.payoff;
+      if (seedIdea.angle !== undefined) liveIdea.angle = seedIdea.angle;
+      if (seedIdea.firstTask !== undefined) liveIdea.firstTask = seedIdea.firstTask;
+      liveIdea.hooks = [...seedIdea.hooks];
+      if (seedIdea.notes !== undefined) liveIdea.notes = seedIdea.notes;
+      if (seedIdea.verdict !== undefined) liveIdea.verdict = seedIdea.verdict;
+      if (seedIdea.verifyBeforeLineup !== undefined) liveIdea.verifyBeforeLineup = seedIdea.verifyBeforeLineup;
+      liveIdea.stage = nextStage;
+      if (seedIdea.storyboard !== undefined) liveIdea.storyboard = structuredClone(seedIdea.storyboard);
+      if (seedIdea.coverText !== undefined) liveIdea.coverText = seedIdea.coverText;
+      if (seedIdea.captionTikTok !== undefined) liveIdea.captionTikTok = seedIdea.captionTikTok;
+      if (seedIdea.captionIG !== undefined) liveIdea.captionIG = seedIdea.captionIG;
+      liveIdea.updatedAt = new Date().toISOString();
+      updated++;
+    } else {
+      const copy = structuredClone(seedIdea);
+      seedIdToLiveId.set(seedIdea.id, copy.id);
+      nextIdeas.push(copy);
+      addedIdeas++;
+    }
+  }
+
+  const nextTasks: ScheduledTask[] = [...live.scheduledTasks];
+  const taskKey = (t: ScheduledTask) => `${t.ideaId}|${t.kind}|${t.date}`;
+  const liveTaskKeys = new Set(nextTasks.map(taskKey));
+  for (const seedTask of seed.scheduledTasks) {
+    const liveIdeaId = seedIdToLiveId.get(seedTask.ideaId);
+    if (!liveIdeaId) continue;
+    const candidate: ScheduledTask = { ...seedTask, ideaId: liveIdeaId };
+    if (!liveTaskKeys.has(taskKey(candidate))) {
+      nextTasks.push(candidate);
+      liveTaskKeys.add(taskKey(candidate));
+      addedTasks++;
+    }
+    // If the task already exists live, keep the live copy — never flip
+    // a live done:true back to false.
+  }
+
+  const pinned = seed.pinnedPriorities
+    ?.map((seedId) => seedIdToLiveId.get(seedId))
+    .filter((id): id is string => !!id);
+
+  return {
+    data: {
+      ...live,
+      ideas: nextIdeas,
+      scheduledTasks: nextTasks,
+      todayPlan: seed.todayPlan ?? live.todayPlan,
+      pinnedPriorities: pinned && pinned.length > 0 ? pinned : live.pinnedPriorities,
+    },
+    updated,
+    addedIdeas,
+    addedTasks,
+  };
+}
+
 interface StoreCtx {
   multi: MultiAccountData;
   account: CreatorAccount;
@@ -92,6 +171,7 @@ interface StoreCtx {
   switchAccount: (id: string) => void;
   renameSeriesList: (list: string[]) => void;
   reset: () => void;
+  syncFromSeed: () => { updated: number; addedIdeas: number; addedTasks: number };
   exportData: () => void;
   importData: (json: string) => boolean;
   history: Snapshot[];
@@ -161,6 +241,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const reset = () => { pushSnapshot(multi, "Before reset"); setMulti(seedMultiAccount()); };
 
+  // Pull Muse's latest GitHub seed into the live Rolly Around data (merge,
+  // not a wipe). Snapshots first, so it can be undone from Backups & history.
+  const syncFromSeed = (): { updated: number; addedIdeas: number; addedTasks: number } => {
+    const seed = seedAppData();
+    const copy = structuredClone(multi);
+    const acc = copy.accounts.find((a) => a.id === "rollyaround") ?? copy.accounts[0];
+    const merged = mergeSeedIntoLive(acc.data, seed);
+    acc.data = merged.data;
+    pushSnapshot(multi, "Before sync from GitHub");
+    setMulti(copy);
+    return { updated: merged.updated, addedIdeas: merged.addedIdeas, addedTasks: merged.addedTasks };
+  };
+
   const restoreSnapshot = (id: string) => {
     const snap = history.find((s) => s.id === id);
     if (!snap) return;
@@ -194,7 +287,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <Ctx.Provider value={{ multi, account, data, saveState, update, switchAccount, renameSeriesList, reset, exportData, importData, history, snapshot, restoreSnapshot, deleteSnapshot }}>
+    <Ctx.Provider value={{ multi, account, data, saveState, update, switchAccount, renameSeriesList, reset, syncFromSeed, exportData, importData, history, snapshot, restoreSnapshot, deleteSnapshot }}>
       {children}
     </Ctx.Provider>
   );
