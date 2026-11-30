@@ -131,7 +131,7 @@ export function seedAppData(): AppData {
   return {
     version: 1,
     seriesList: [...TRAVEL_SERIES],
-    todayPlan: { date: "2026-11-28", text: "Post 11-destinations recap tonight 28 Nov" },
+    todayPlan: { date: "2026-11-30", text: "Edit Tsujiri Premium matcha today, post Tue 1 Dec" },
     pinnedPriorities: [recap.id, matcha.id, hairwash.id],
     ideas,
     scheduledTasks: [
