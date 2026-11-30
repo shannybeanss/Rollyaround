@@ -3,7 +3,7 @@ import { useStore } from "../store";
 import { useToast } from "../components/Toast";
 
 export function Settings({ onClose }: { onClose: () => void }) {
-  const { data, update, exportData, importData, reset, history, snapshot, restoreSnapshot, deleteSnapshot } = useStore();
+  const { data, update, exportData, importData, reset, syncFromSeed, history, snapshot, restoreSnapshot, deleteSnapshot } = useStore();
   const { show } = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
   const s = data.settings;
@@ -30,9 +30,11 @@ export function Settings({ onClose }: { onClose: () => void }) {
             <div className="row gap-8 wrap" style={{ marginTop: 10 }}>
               <button className="btn btn-sm" onClick={exportData}>Export backup</button>
               <button className="btn btn-sm" onClick={() => fileRef.current?.click()}>Import backup</button>
+              <button className="btn btn-sm btn-accent" onClick={() => { if (confirm("Sync the latest updates from GitHub? Your current data is snapshotted first — you can Restore it in Backups & history if anything looks wrong. Only pull after Muse has told you a new update is live.")) { const r = syncFromSeed(); show(r.updated + r.addedIdeas + r.addedTasks === 0 ? "Already up to date — nothing new from GitHub" : `Synced from GitHub — ${r.updated} ideas updated, ${r.addedIdeas} new, ${r.addedTasks} tasks added`); } }}>Sync latest from GitHub</button>
               <button className="btn btn-sm" onClick={() => { snapshot("Manual save"); show("Snapshot saved to history"); }}>Save a snapshot now</button>
               <input ref={fileRef} type="file" accept="application/json" hidden onChange={(e) => e.target.files?.[0] && doImport(e.target.files[0])} />
             </div>
+            <p className="tiny muted" style={{ marginTop: 8 }}>Sync pulls Muse&apos;s latest GitHub updates into this browser (merge, not a wipe — your own ideas stay). It only sees what GitHub Pages has redeployed, so wait until Muse says an update is live before tapping it.</p>
           </div>
 
           <div className="card card-pad">
